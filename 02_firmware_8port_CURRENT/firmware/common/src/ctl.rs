@@ -24,6 +24,8 @@ pub mod reg {
     pub const LINK_STATS: u8 = 0x03;
     /// 8 bytes: see [`crate::ota::RxStatus`].
     pub const OTA_STATUS: u8 = 0x04;
+    /// 24 bytes: see [`super::CecStatus`].
+    pub const CEC_STATUS: u8 = 0x05;
 
     // Write registers.
     /// u16 LE, milliseconds of audio delay.
@@ -38,6 +40,9 @@ pub mod reg {
     pub const CEC: u8 = 0x14;
     /// u8: 1 check the link test pattern, 0 stop checking. Clears the link statistics.
     pub const LINK_CHECK: u8 = 0x15;
+    /// Send a CEC message: an id (1 to 255), the address to send to, then opcode and arguments.
+    /// A key press is followed by its release and a question for the volume.
+    pub const CEC_SEND: u8 = 0x16;
     /// Firmware update, see [`crate::ota::Receiver`]: start, a piece of the image, check and
     /// hand over to the bootloader, give up.
     pub const OTA_BEGIN: u8 = 0x18;
@@ -208,6 +213,80 @@ impl Status {
     }
 }
 
+/// How a [`reg::CEC_SEND`] went.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CecResult {
+    #[default]
+    Pending = 0,
+    Ack = 1,
+    /// Nobody at that address.
+    Nack = 2,
+    /// The line was busy or stuck.
+    Failed = 3,
+    /// Not sent: no amp connected.
+    NoAmp = 4,
+}
+
+impl CecResult {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Ack,
+            2 => Self::Nack,
+            3 => Self::Failed,
+            4 => Self::NoAmp,
+            _ => Self::Pending,
+        }
+    }
+}
+
+pub const CEC_STATUS_LEN: usize = 24;
+const CEC_STATUS_MAGIC: u8 = 0xCE;
+
+/// CEC as the parent sees it. Firmware without it answers something without the magic byte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CecStatus {
+    /// The amp's volume (0 to 100) and mute, once it has told us.
+    pub volume: Option<u8>,
+    pub muted: bool,
+    /// The last [`reg::CEC_SEND`], and how it went.
+    pub id: u8,
+    pub result: CecResult,
+    /// What came back from there, header byte first.
+    pub reply_len: u8,
+    pub reply: [u8; 16],
+}
+
+impl CecStatus {
+    /// `audio` is the argument of Report Audio Status.
+    pub fn set_audio(&mut self, audio: Option<u8>) {
+        // 0x7F means "unknown" in the standard.
+        self.volume = audio.map(|a| a & 0x7F).filter(|&v| v <= 100);
+        self.muted = audio.is_some_and(|a| a & 0x80 != 0);
+    }
+    pub fn encode(&self) -> [u8; CEC_STATUS_LEN] {
+        let mut b = [0u8; CEC_STATUS_LEN];
+        b[..6].copy_from_slice(&[CEC_STATUS_MAGIC, self.volume.unwrap_or(0xFF), self.muted as u8, self.id, self.result as u8, self.reply_len]);
+        b[6..22].copy_from_slice(&self.reply);
+        b
+    }
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() < CEC_STATUS_LEN || b[0] != CEC_STATUS_MAGIC {
+            return None;
+        }
+        let mut reply = [0u8; 16];
+        reply.copy_from_slice(&b[6..22]);
+        Some(Self {
+            volume: (b[1] <= 100).then_some(b[1]),
+            muted: b[2] != 0,
+            id: b[3],
+            result: CecResult::from_u8(b[4]),
+            reply_len: b[5].min(16),
+            reply,
+        })
+    }
+}
+
 pub fn encode_link_stats(s: &crate::link::PatternStats) -> [u8; 12] {
     let mut b = [0u8; 12];
     b[0..4].copy_from_slice(&s.frames.to_le_bytes());
@@ -248,6 +327,19 @@ mod tests {
             uptime_s: 99999,
         };
         assert_eq!(Status::decode(&s.encode()), Some(s));
+    }
+
+    #[test]
+    fn cec_status_roundtrip() {
+        let mut s = CecStatus { id: 9, result: CecResult::Ack, reply_len: 3, ..Default::default() };
+        s.reply[..3].copy_from_slice(&[0x50, 0x7A, 0x99]);
+        assert_eq!(CecStatus::decode(&s.encode()), Some(s));
+        s.set_audio(Some(0x99));
+        assert_eq!((s.volume, s.muted), (Some(25), true));
+        assert_eq!(CecStatus::decode(&s.encode()), Some(s));
+        s.set_audio(Some(0x7F));
+        assert_eq!(s.volume, None);
+        assert_eq!(CecStatus::decode(&[0; CEC_STATUS_LEN]), None);
     }
 
     #[test]

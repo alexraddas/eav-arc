@@ -3,6 +3,8 @@
 use core::fmt::Write;
 use core::sync::atomic::Ordering::Relaxed;
 
+use earc_common::api::{cec_command, hex_bytes, CecRequest};
+use earc_common::cec;
 use earc_common::ctl::{reg, Source};
 use earc_common::eav;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
@@ -37,6 +39,7 @@ update <port|all>          send the stored port firmware to a port (upload it wi
 tone|link|silence <port|all>   what a port plays
 replug|hpon|hpoff|hpauto <port|all>   hot plug control
 arc|noarc <port|all>       ask the amp to start or end ARC
+cec <port> <name|hex>      send the amp a command (volume_up, ...) or a raw message (71)
 check <port|all> on|off    count link test errors on a port (clears its counters)
 fast|normal                link test speed: 6.144 or 3.072 MHz
 netspeed fast|normal       network chip SPI 76.8 or 38.4 MHz (save, then reboot)
@@ -95,18 +98,15 @@ pub async fn execute(line: &str, ctx: &mut Ctx, out: &mut Reply) {
         }
         "save" if ctx.full => {
             let Some(flash) = ctx.flash else { return bad(out) };
-            let Ok(flash) = flash.try_lock() else {
-                let _ = out.push_str("busy with an update, try again\n");
-                return;
-            };
-            // Fill the link with silence first: core 1 pauses while the flash is written.
-            streams::MUTE.store(true, Relaxed);
-            Timer::after(Duration::from_millis(20)).await;
-            let quiet = crate::net::SPI_QUIET.lock().await;
-            let ok = flash.lock(|f| settings::save(&mut f.borrow_mut()));
-            drop(quiet);
-            streams::MUTE.store(false, Relaxed);
-            let _ = writeln!(out, "{}", if ok { "saved" } else { "save failed" });
+            let _ = writeln!(
+                out,
+                "{}",
+                match save(flash).await {
+                    Some(true) => "saved",
+                    Some(false) => "save failed",
+                    None => "busy with an update, try again",
+                }
+            );
         }
         "version" if ctx.full => version(ctx, out),
         "update" if ctx.full => {
@@ -160,6 +160,34 @@ pub async fn execute(line: &str, ctx: &mut Ctx, out: &mut Reply) {
             let Some((slot, _)) = parse_ports(w.next()) else { return bad(out) };
             monitor::send(Cmd::new(slot, reg::CEC, &[if word == "arc" { 1 } else { 2 }]));
             let _ = out.push_str("ok\n");
+        }
+        "cec" => {
+            let Some((slot @ 0..8, _)) = parse_ports(w.next()) else { return bad(out) };
+            let rest = line.splitn(3, ' ').nth(2).unwrap_or("").trim();
+            let (to, msg) = match cec_command(rest) {
+                Some(CecRequest::Arc(on)) => {
+                    monitor::send(Cmd::new(slot, reg::CEC, &[if on { 1 } else { 2 }]));
+                    let _ = out.push_str("ok\n");
+                    return;
+                }
+                Some(CecRequest::Send(to, msg)) => (to, msg),
+                None => match hex_bytes(rest) {
+                    Some(msg) => (cec::AUDIO_SYSTEM, msg),
+                    None => return bad(out),
+                },
+            };
+            match monitor::cec(slot, to, &msg, cec_wait(&msg)).await {
+                None => {
+                    let _ = out.push_str("the port didn't answer\n");
+                }
+                Some(s) => {
+                    let _ = write!(out, "{:?}  ", s.result);
+                    if s.reply_len > 0 {
+                        let _ = cec::Msg::from_bytes(&s.reply[..s.reply_len as usize]).describe(out);
+                    }
+                    let _ = out.push('\n');
+                }
+            }
         }
         "check" => {
             let Some((slot, _)) = parse_ports(w.next()) else { return bad(out) };
@@ -247,10 +275,11 @@ fn status(ctx: &Ctx, out: &mut Reply) {
     );
     let _ = writeln!(
         out,
-        "network chip: {} frames read, at most {} bytes waiting; longest stall {} us",
+        "network chip: {} frames read, at most {} bytes waiting; longest stall {} us; {} transfers given up",
         embassy_net_wiznet::FRAMES_IN.load(Relaxed),
         embassy_net_wiznet::BACKLOG.swap(0, Relaxed),
-        streams::STALL.swap(0, Relaxed)
+        streams::STALL.swap(0, Relaxed),
+        crate::net::STUCK.load(Relaxed)
     );
     let s = settings::get();
     for i in 0..8 {
@@ -287,42 +316,66 @@ fn status(ctx: &Ctx, out: &mut Reply) {
     }
 }
 
+/// How long to wait for an answer to a CEC message. A key press is answered by the volume, if at all.
+pub fn cec_wait(msg: &[u8]) -> Duration {
+    Duration::from_millis(if msg.first() == Some(&cec::op::USER_CONTROL_PRESSED) { 500 } else { 1000 })
+}
+
+/// Write the settings to the flash. `None` if an update is using it.
+pub async fn save(flash: &SharedFlash) -> Option<bool> {
+    let flash = flash.try_lock().ok()?;
+    // Fill the link with silence first: core 1 pauses while the flash is written.
+    streams::MUTE.store(true, Relaxed);
+    Timer::after(Duration::from_millis(20)).await;
+    let quiet = crate::net::SPI_QUIET.lock().await;
+    let ok = flash.lock(|f| settings::save(&mut f.borrow_mut()));
+    drop(quiet);
+    streams::MUTE.store(false, Relaxed);
+    Some(ok)
+}
+
 async fn bridges(stack: Stack<'static>, out: &mut Reply) {
+    let all = discover(stack).await;
+    for (ip, b) in &all {
+        let _ = write!(out, "{}  {}  {}", ip, if b.is_transmitter() { "transmitter" } else { "receiver   " }, b.hostname());
+        if let Some(ch) = b.channel {
+            let g = eav::group_for_channel(ch);
+            let _ = write!(out, "  channel {} -> {}.{}.{}.{}", ch, g[0], g[1], g[2], g[3]);
+        }
+        let _ = out.push('\n');
+    }
+    let _ = writeln!(out, "{} bridges answered", all.len());
+}
+
+/// Ask the EAV-Bridges on this network to report. Takes 1.5 s.
+pub async fn discover(stack: Stack<'static>) -> heapless::Vec<(IpAddress, eav::Bridge), 16> {
+    // One search at a time: they share a port.
+    static BUFS: embassy_sync::mutex::Mutex<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ([u8; 4096], [u8; 64])> = embassy_sync::mutex::Mutex::new(([0; 4096], [0; 64]));
+    let mut bufs = BUFS.lock().await;
+    let (rx_buf, tx_buf) = &mut *bufs;
+    let mut found: heapless::Vec<(IpAddress, eav::Bridge), 16> = heapless::Vec::new();
     let mut rx_meta = [PacketMetadata::EMPTY; 8];
-    let mut rx_buf = [0u8; 4096];
     let mut tx_meta = [PacketMetadata::EMPTY; 2];
-    let mut tx_buf = [0u8; 64];
-    let mut sock = UdpSocket::new(stack, &mut rx_meta, &mut rx_buf, &mut tx_meta, &mut tx_buf);
+    let mut sock = UdpSocket::new(stack, &mut rx_meta, &mut rx_buf[..], &mut tx_meta, &mut tx_buf[..]);
     if sock.bind(eav::DISCOVERY_REPLY_PORT).is_err() {
-        let _ = out.push_str("port 3334 busy\n");
-        return;
+        return found;
     }
     let g = eav::DISCOVERY_GROUP;
     let to = IpEndpoint::new(IpAddress::Ipv4(Ipv4Address::new(g[0], g[1], g[2], g[3])), eav::DISCOVERY_PORT);
-    let end = Instant::now() + Duration::from_millis(1500);
-    let mut found = 0;
-    let mut seen: heapless::Vec<IpAddress, 16> = heapless::Vec::new();
     for _ in 0..3 {
         let _ = sock.send_to(&eav::DISCOVERY_REQUEST, to).await;
-        let round_end = (Instant::now() + Duration::from_millis(500)).min(end);
+        let round_end = Instant::now() + Duration::from_millis(500);
         loop {
             let left = round_end.saturating_duration_since(Instant::now());
             let mut buf = [0u8; 400];
             let Ok(Ok((n, meta))) = with_timeout(left, sock.recv_from(&mut buf)).await else { break };
-            if seen.contains(&meta.endpoint.addr) {
+            if found.iter().any(|(ip, _)| *ip == meta.endpoint.addr) {
                 continue;
             }
-            let _ = seen.push(meta.endpoint.addr);
             if let Some(b) = eav::parse_discovery_reply(&buf[..n]) {
-                found += 1;
-                let _ = write!(out, "{}  {}  {}", meta.endpoint.addr, if b.is_transmitter() { "transmitter" } else { "receiver   " }, b.hostname());
-                if let Some(ch) = b.channel {
-                    let g = eav::group_for_channel(ch);
-                    let _ = write!(out, "  channel {} -> {}.{}.{}.{}", ch, g[0], g[1], g[2], g[3]);
-                }
-                let _ = out.push('\n');
+                let _ = found.push((meta.endpoint.addr, b));
             }
         }
     }
-    let _ = writeln!(out, "{} bridges answered", found);
+    found
 }

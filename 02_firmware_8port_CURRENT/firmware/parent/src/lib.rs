@@ -2,6 +2,7 @@
 
 #![no_std]
 
+pub mod api;
 pub mod board;
 pub mod console;
 pub mod ctlbus;

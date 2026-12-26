@@ -13,7 +13,9 @@ RP2350-POE-ETH and eight RP2040-Zero. All firmware is Rust (embassy). Sound is 4
 ## Status (2026-12-26)
 
 Working on the first board: a Sonos Amp on port 1 plays an EAV-Bridge stream, with picture and sound measured 20 to
-30 ms apart. All eight ports are found and update over the network.
+30 ms apart. All eight ports are found and update over the network. An
+[HTTP API](02_firmware_8port_CURRENT/firmware/API.md) sets channels and delays, and sends the amps HDMI-CEC commands such
+as volume and mute. [rust-eav-arc](https://github.com/alexraddas/rust-eav-arc) is a home control driver that uses it.
 
 **Not tested yet:** eight different streams at once, amps on several ports at once, a long soak, and losing power
 during a firmware update.

@@ -301,6 +301,9 @@ dependencies = [
 [[package]]
 name = "earc-common"
 version = "0.1.0"
+dependencies = [
+ "heapless 0.9.4",
+]
 
 [[package]]
 name = "earc-parent"

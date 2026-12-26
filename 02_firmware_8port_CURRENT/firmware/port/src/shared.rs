@@ -31,6 +31,19 @@ pub fn has_flag(f: u16) -> bool {
     FLAGS.load(Relaxed) & f != 0
 }
 
+/// What the parent sees of CEC.
+pub static CEC_STATUS: Mutex<CriticalSectionRawMutex, RefCell<earc_common::ctl::CecStatus>> = Mutex::new(RefCell::new(earc_common::ctl::CecStatus {
+    volume: None,
+    muted: false,
+    id: 0,
+    result: earc_common::ctl::CecResult::Pending,
+    reply_len: 0,
+    reply: [0; 16],
+}));
+
+/// A message the parent wants sent, with its id. A new one replaces one not yet taken.
+pub static CEC_SEND: Mutex<CriticalSectionRawMutex, RefCell<Option<(u8, earc_common::cec::Msg)>>> = Mutex::new(RefCell::new(None));
+
 /// Text log, read out by the parent over the control bus. Oldest text is dropped when full.
 static LOG: Mutex<CriticalSectionRawMutex, RefCell<heapless::Deque<u8, 2048>>> =
     Mutex::new(RefCell::new(heapless::Deque::new()));

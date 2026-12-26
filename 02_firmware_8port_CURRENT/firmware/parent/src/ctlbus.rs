@@ -1,6 +1,6 @@
 //! Control bus master (I2C1: GP10 SDA, GP11 SCL, 100 kHz) and the ATTN line (GP12).
 
-use earc_common::ctl::{self, reg, Info, Status};
+use earc_common::ctl::{self, reg, CecStatus, Info, Status};
 use earc_common::link::PatternStats;
 use earc_common::ota::RxStatus;
 use embassy_rp::gpio::{Flex, Pull};
@@ -111,6 +111,15 @@ impl CtlBus {
         let mut b = [0u8; 16];
         if self.read(slot, reg::STATUS, &mut b).await {
             Status::decode(&b)
+        } else {
+            None
+        }
+    }
+
+    pub async fn cec_status(&mut self, slot: u8) -> Option<CecStatus> {
+        let mut b = [0u8; ctl::CEC_STATUS_LEN];
+        if self.read(slot, reg::CEC_STATUS, &mut b).await {
+            CecStatus::decode(&b)
         } else {
             None
         }

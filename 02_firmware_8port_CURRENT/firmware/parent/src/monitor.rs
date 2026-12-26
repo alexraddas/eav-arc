@@ -3,13 +3,15 @@
 
 use core::cell::RefCell;
 
-use earc_common::ctl::{self, flag, Info, Status};
+use earc_common::ctl::{self, flag, CecResult, CecStatus, Info, Status};
 use earc_common::link::PatternStats;
 use earc_common::ota::{self, Receiver, RxError, RxState};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
+use embassy_futures::select::{select, Either};
 use embassy_sync::channel::Channel;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_sync::signal::Signal;
+use embassy_time::{with_timeout, Duration, Instant, Timer};
 use portable_atomic::{AtomicU8, Ordering::Relaxed};
 
 use crate::ctlbus::CtlBus;
@@ -21,10 +23,11 @@ pub struct PortState {
     pub info: Option<Info>,
     pub status: Status,
     pub link: PatternStats,
+    pub cec: CecStatus,
 }
 
 pub static PORTS: Mutex<CriticalSectionRawMutex, RefCell<[PortState; 8]>> =
-    Mutex::new(RefCell::new([PortState { present: false, info: None, status: Status { flags: 0, source: 0, amp_pa: 0, delay_ms: 0, link_rate: 0, link_resyncs: 0, uptime_s: 0 }, link: PatternStats { frames: 0, bit_errors: 0, seq_errors: 0 } }; 8]));
+    Mutex::new(RefCell::new([PortState { present: false, info: None, status: Status { flags: 0, source: 0, amp_pa: 0, delay_ms: 0, link_rate: 0, link_resyncs: 0, uptime_s: 0 }, link: PatternStats { frames: 0, bit_errors: 0, seq_errors: 0 }, cec: CecStatus { volume: None, muted: false, id: 0, result: CecResult::Pending, reply_len: 0, reply: [0; 16] } }; 8]));
 
 pub fn port(slot: usize) -> PortState {
     PORTS.lock(|p| p.borrow()[slot])
@@ -52,6 +55,78 @@ pub static CMDS: Channel<CriticalSectionRawMutex, Cmd, 16> = Channel::new();
 pub fn send(c: Cmd) {
     if CMDS.try_send(c).is_err() {
         say!("command queue full");
+    }
+}
+
+// ---- CEC messages ----
+
+#[derive(Clone, Copy)]
+struct CecSend {
+    slot: u8,
+    id: u8,
+    /// Register, id, address, opcode and arguments.
+    bytes: [u8; 18],
+    len: usize,
+    /// How long to wait for an answer to it.
+    wait: Duration,
+}
+
+static CEC_REQ: Channel<CriticalSectionRawMutex, CecSend, 1> = Channel::new();
+static CEC_DONE: Signal<CriticalSectionRawMutex, (u8, Option<CecStatus>)> = Signal::new();
+
+/// Send a CEC message (opcode and arguments, up to 15 bytes) from a port, and wait to hear how it
+/// went. `None` if the port didn't say.
+pub async fn cec(slot: u8, to: u8, msg: &[u8], wait: Duration) -> Option<CecStatus> {
+    // One at a time. The id tells an answer to this one from a late one.
+    static LAST_ID: embassy_sync::mutex::Mutex<CriticalSectionRawMutex, u8> = embassy_sync::mutex::Mutex::new(0);
+    let mut last = LAST_ID.lock().await;
+    let id = if *last == 0 { Instant::now().as_millis() as u8 } else { *last };
+    let id = id % 255 + 1;
+    *last = id;
+    let mut bytes = [0u8; 18];
+    bytes[..3].copy_from_slice(&[ctl::reg::CEC_SEND, id, to]);
+    bytes[3..3 + msg.len()].copy_from_slice(msg);
+    CEC_DONE.reset();
+    with_timeout(Duration::from_secs(5), async {
+        CEC_REQ.send(CecSend { slot, id, bytes, len: 3 + msg.len(), wait }).await;
+        loop {
+            let (got, st) = CEC_DONE.wait().await;
+            if got == id {
+                return st;
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn cec_exchange(bus: &mut CtlBus, r: &CecSend) -> Option<CecStatus> {
+    if !bus.write_long(r.slot, &r.bytes[..r.len]).await {
+        return None;
+    }
+    let mut end = Instant::now() + Duration::from_millis(2000);
+    let mut sent = false;
+    let mut last = None;
+    loop {
+        Timer::after(Duration::from_millis(25)).await;
+        if let Some(s) = bus.cec_status(r.slot).await.filter(|s| s.id == r.id) {
+            PORTS.lock(|p| p.borrow_mut()[r.slot as usize].cec = s);
+            match s.result {
+                CecResult::Pending => {}
+                CecResult::Ack if s.reply_len == 0 => {
+                    if !sent {
+                        sent = true;
+                        end = Instant::now() + r.wait;
+                    }
+                }
+                _ => return Some(s),
+            }
+            last = Some(s);
+        }
+        if Instant::now() >= end {
+            return last;
+        }
     }
 }
 
@@ -323,6 +398,10 @@ pub async fn run(mut bus: CtlBus, opts: Options) -> ! {
                 p[i].status = st;
             });
 
+            if let Some(c) = bus.cec_status(slot).await {
+                PORTS.lock(|p| p.borrow_mut()[i].cec = c);
+            }
+
             // Log text.
             for _ in 0..8 {
                 let mut chunk = [0u8; ctl::LOG_CHUNK];
@@ -372,6 +451,9 @@ pub async fn run(mut bus: CtlBus, opts: Options) -> ! {
                 }
             }
         }
-        Timer::after(Duration::from_millis(250)).await;
+        if let Either::First(r) = select(CEC_REQ.receive(), Timer::after(Duration::from_millis(250))).await {
+            let done = cec_exchange(&mut bus, &r).await;
+            CEC_DONE.signal((r.id, done));
+        }
     }
 }

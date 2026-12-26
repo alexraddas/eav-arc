@@ -3,7 +3,7 @@
 use core::sync::atomic::Ordering::Relaxed;
 
 use earc_common::cec::{self, Msg, Tv, TxResult};
-use earc_common::ctl::{self, flag, reg, Boot, Info, Source, Status};
+use earc_common::ctl::{self, flag, reg, Boot, CecResult, Info, Source, Status};
 use earc_common::edid::EDID;
 use earc_common::ota;
 use embassy_executor::Spawner;
@@ -286,6 +286,10 @@ fn status() -> Status {
 async fn cec_task(mut phy: CecPhy) {
     let mut tv = Tv::new(earc_common::edid::NAME);
     let mut queue: heapless::Deque<Msg, 8> = heapless::Deque::new();
+    // The parent's message, first in line, and what follows it.
+    let mut asked: Option<Msg> = None;
+    let mut sent_to = cec::BROADCAST;
+    let mut then: heapless::Deque<Msg, 2> = heapless::Deque::new();
 
     let log_msg = |dir: &str, m: &Msg, note: &str| {
         let mut s = Line(heapless::String::new());
@@ -302,6 +306,28 @@ async fn cec_task(mut phy: CecPhy) {
         } else if !hp && tv.is_started() {
             tv.stop();
             queue.clear();
+            then.clear();
+            if asked.take().is_some() {
+                CEC_STATUS.lock(|s| s.borrow_mut().result = CecResult::NoAmp);
+            }
+        }
+        if asked.is_none() && then.is_empty() {
+            if let Some((id, m)) = CEC_SEND.lock(|c| c.borrow_mut().take()) {
+                CEC_STATUS.lock(|s| {
+                    let mut s = s.borrow_mut();
+                    s.id = id;
+                    s.reply_len = 0;
+                    s.result = if hp { CecResult::Pending } else { CecResult::NoAmp };
+                });
+                if hp {
+                    asked = Some(m);
+                    if m.opcode() == Some(cec::op::USER_CONTROL_PRESSED) {
+                        // Never leave a key held down.
+                        let _ = then.push_back(Msg::new(cec::TV, m.to(), &[cec::op::USER_CONTROL_RELEASED]));
+                        let _ = then.push_back(Msg::new(cec::TV, m.to(), &[cec::op::GIVE_AUDIO_STATUS]));
+                    }
+                }
+            }
         }
         match CEC_CMD.swap(0, Relaxed) {
             1 => {
@@ -320,10 +346,21 @@ async fn cec_task(mut phy: CecPhy) {
             let _ = queue.push_back(*m);
         }
 
-        let edge = if let Some(m) = queue.front().copied() {
+        let edge = if let Some(m) = asked.or(then.front().copied()).or(queue.front().copied()) {
             match phy.transmit(&m).await {
                 TxOutcome::Done(r) => {
-                    queue.pop_front();
+                    if asked.take().is_some() {
+                        CEC_STATUS.lock(|s| {
+                            s.borrow_mut().result = match r {
+                                TxResult::Ack => CecResult::Ack,
+                                TxResult::Nack => CecResult::Nack,
+                                TxResult::Failed => CecResult::Failed,
+                            }
+                        });
+                        sent_to = m.to();
+                    } else if then.pop_front().is_none() {
+                        queue.pop_front();
+                    }
                     let note = match r {
                         TxResult::Ack => "",
                         TxResult::Nack => "  (no answer)",
@@ -353,6 +390,16 @@ async fn cec_task(mut phy: CecPhy) {
                 log_msg("RX", &rx.msg, "");
                 // Only act on messages for us or for everyone.
                 if rx.acked || rx.msg.is_broadcast() {
+                    let answers = sent_to == cec::BROADCAST || rx.msg.from() == sent_to;
+                    if answers && rx.msg.opcode().is_some_and(|o| !cec::is_question(o)) {
+                        CEC_STATUS.lock(|s| {
+                            let mut s = s.borrow_mut();
+                            if s.result == CecResult::Ack && s.reply_len == 0 {
+                                s.reply_len = rx.msg.len as u8;
+                                s.reply = rx.msg.data;
+                            }
+                        });
+                    }
                     for m in tv.on_message(&rx.msg, now_ms()).iter() {
                         let _ = queue.push_back(*m);
                     }
@@ -362,6 +409,7 @@ async fn cec_task(mut phy: CecPhy) {
 
         set_flag(flag::AMP_SEEN, tv.amp_pa.is_some());
         AMP_PA.store(tv.amp_pa.unwrap_or(0xFFFF), Relaxed);
+        CEC_STATUS.lock(|s| s.borrow_mut().set_audio(tv.audio_status));
         let arc_was = has_flag(flag::ARC_ON);
         let arc_now = tv.arc == cec::ArcState::On;
         if arc_now != arc_was {
@@ -564,6 +612,10 @@ async fn respond(bus: &mut I2cSlave<'static, I2C0>, r: u8, up: &Updater, tag: &e
             out[..16].copy_from_slice(&status().encode());
             16
         }
+        reg::CEC_STATUS => {
+            out[..ctl::CEC_STATUS_LEN].copy_from_slice(&CEC_STATUS.lock(|s| s.borrow().encode()));
+            ctl::CEC_STATUS_LEN
+        }
         reg::LOG => {
             let n = log_take(&mut out[1..]);
             out[0] = n as u8;
@@ -594,6 +646,10 @@ fn handle_write(r: u8, args: &[u8]) {
                 plog!("delay {} ms", ms);
             }
             DELAY_MS.store(ms, Relaxed);
+        }
+        reg::CEC_SEND if (3..=2 + cec::MAX_LEN - 1).contains(&args.len()) => {
+            let m = Msg::new(cec::TV, args[1], &args[2..]);
+            CEC_SEND.lock(|c| *c.borrow_mut() = Some((a0, m)));
         }
         reg::SET_SOURCE => {
             if let Some(s) = Source::from_u8(a0) {

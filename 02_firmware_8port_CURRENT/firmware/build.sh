@@ -61,5 +61,13 @@ for b in pin_toggle port_monitor link_test; do
   pack rp2350 $p/$b parent_$b
 done
 cp out/tmp/parent.bin out/update/
+
+# What is left between the variables and the top of the RAM is the stack. Buffers built on it
+# (StaticCell::init) once made the parent crash at the start, so keep plenty.
+nm=$(find "$(rustc --print sysroot)" -name llvm-nm -type f | head -n 1)
+sym() { "$nm" out/parent.elf | awk -v n="$1" '$3 == n { print "0x" $1 }'; }
+left=$(( $(sym _stack_start) - $(sym __euninit) ))
+echo "parent stack: $left bytes"
+[ "$left" -ge 40960 ] || { echo "too little stack left for the parent"; exit 1; }
 rm -rf out/tmp
 ls -l out out/update

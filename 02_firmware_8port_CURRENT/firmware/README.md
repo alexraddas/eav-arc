@@ -1,8 +1,21 @@
 # Firmware for the 8-port network audio to ARC board
 
-All in Rust (embassy). **Version 0.2: running on the first board since 2026-12-25, with a real amp and stream since 2026-12-26.** The host tests pass, the display
+All in Rust (embassy). **Version 0.3, running on the first board, with a real amp and stream since 2026-12-26.** The host tests pass, the display
 ID passes `edid-decode`, and the link's PIO programs were checked against each other in a PIO
 emulator. Eight different streams at once are untested.
+
+## HTTP API
+
+For home control systems: status, channels, delays, and CEC commands to the amps (volume, mute, or any
+message). See [API.md](API.md).
+
+Tested on the board, 2026-12-26: about 430 status requests in 3.5 minutes without a dropout on two streams;
+junk and floods refused; volume, mute and questions to a Sonos Amp. The network chip's SPI still loses a
+transfer about once a minute while the API is in use, cause not known. It is now given up after 4 ms, inside
+the 12 ms of audio in reserve; at 20 ms each one was a gap (`status` counts them).
+
+The parent once crashed at the start because large buffers were built on its stack. Use `ConstStaticCell`
+for them; `build.sh` stops if less than 40 KB of stack is left.
 
 ## Updating over the network
 
@@ -17,7 +30,7 @@ Send `out/update/*.bin`, never a `.uf2`. **Every chip needs one USB load of 0.2 
 a Zero which port it is.
 
 * The board announces itself by mDNS as `eav-arc-xxxx.local` and as service `_eav-arc._udp` (port 4210,
-  TXT `fw=`, `update=`). mDNS stays inside one VLAN; across VLANs use the address.
+  TXT `fw=`, `update=`, `api=`). mDNS stays inside one VLAN; across VLANs use the address.
 * New firmware is checked, swapped in by a bootloader (`boot/`, embassy-boot), and runs on trial. The main
   board keeps it once a network command arrives (`earcctl` sends one), a Zero once the main board has
   talked to it for 10 s. If it crashes, or after 5 minutes (Zero: 2), the old firmware comes back.
@@ -122,7 +135,7 @@ while the flash is written.
 | `tools/earcctl/` | The Mac tool |
 | `vendor/` | Changed copies of embassy-rp and the network chip driver |
 | `port/` | RP2040-Zero: `audio.rs` (core 1 audio path), `cec_phy.rs` (CEC wire timing), `app.rs` (the rest) |
-| `parent/` | RP2350: `linktx.rs` (link PIO and core 1), `streams.rs` (queues, rate matching), `net.rs` (W6300), `monitor.rs` (control bus), `cmd.rs` (commands), `settings.rs` (flash) |
+| `parent/` | RP2350: `linktx.rs` (link PIO and core 1), `streams.rs` (queues, rate matching), `net.rs` (W6300), `monitor.rs` (control bus), `api.rs` (HTTP), `cmd.rs` (commands), `settings.rs` (flash) |
 | `tools/uf2/` | Makes `.uf2` files |
 | `build.sh` | Runs the tests and builds everything into `out/` |
 

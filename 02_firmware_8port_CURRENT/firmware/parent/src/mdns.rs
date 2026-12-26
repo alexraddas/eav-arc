@@ -29,7 +29,9 @@ pub async fn task(stack: Stack<'static>, control_port: u16, tag: Tag) -> ! {
     let _ = write!(fw, "fw={}.{}", tag.version.0, tag.version.1);
     let mut up = heapless::String::<24>::new();
     let _ = write!(up, "update={}", UPLOAD_PORT);
-    let txt = [fw.as_str(), up.as_str()];
+    let mut http = heapless::String::<24>::new();
+    let _ = write!(http, "api={}", earc_common::api::PORT);
+    let txt = [fw.as_str(), up.as_str(), http.as_str()];
     let group = IpEndpoint::new(IpAddress::Ipv4(Ipv4Address::new(GROUP[0], GROUP[1], GROUP[2], GROUP[3])), PORT);
 
     let mut ip: Option<Ipv4Address> = None;

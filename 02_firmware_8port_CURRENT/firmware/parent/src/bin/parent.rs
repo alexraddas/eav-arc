@@ -17,7 +17,7 @@ use earc_parent::monitor::{self, Cmd};
 use earc_parent::settings;
 use earc_parent::update::{self, SharedFlash};
 use earc_parent::streams::{self, Mixer, Producers};
-use earc_parent::{board, mdns, net, say};
+use earc_parent::{api, board, mdns, net, say};
 use embassy_executor::Spawner;
 use embassy_futures::select::{select, Either};
 use embassy_net::udp::{PacketMetadata, UdpSocket};
@@ -30,7 +30,7 @@ use embassy_rp::pio_programs::ws2812::{Grb, PioWs2812, PioWs2812Program};
 use embassy_rp::watchdog::Watchdog;
 use embassy_time::{Duration, Timer};
 use smart_leds::RGB8;
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 static TAG: [u8; TAG_LEN] = Tag::this(Kind::Parent).encode();
 
@@ -58,16 +58,16 @@ fn group(ch: u16) -> IpAddress {
 
 #[embassy_executor::task]
 async fn audio_rx_task(stack: Stack<'static>, mut prods: Producers) -> ! {
-    static RX_META: StaticCell<[PacketMetadata; 64]> = StaticCell::new();
-    static RX_BUF: StaticCell<[u8; 40_960]> = StaticCell::new();
-    static TX_META: StaticCell<[PacketMetadata; 1]> = StaticCell::new();
-    static TX_BUF: StaticCell<[u8; 16]> = StaticCell::new();
+    static RX_META: ConstStaticCell<[PacketMetadata; 64]> = ConstStaticCell::new([PacketMetadata::EMPTY; 64]);
+    static RX_BUF: ConstStaticCell<[u8; 40_960]> = ConstStaticCell::new([0; 40_960]);
+    static TX_META: ConstStaticCell<[PacketMetadata; 1]> = ConstStaticCell::new([PacketMetadata::EMPTY; 1]);
+    static TX_BUF: ConstStaticCell<[u8; 16]> = ConstStaticCell::new([0; 16]);
     let mut sock = UdpSocket::new(
         stack,
-        RX_META.init([PacketMetadata::EMPTY; 64]),
-        RX_BUF.init([0; 40_960]),
-        TX_META.init([PacketMetadata::EMPTY; 1]),
-        TX_BUF.init([0; 16]),
+        RX_META.take(),
+        RX_BUF.take(),
+        TX_META.take(),
+        TX_BUF.take(),
     );
     sock.bind(eav::AUDIO_PORT).unwrap();
     let mut joined: heapless::Vec<u16, 8> = heapless::Vec::new();
@@ -127,16 +127,16 @@ async fn stall_task() -> ! {
 
 #[embassy_executor::task]
 async fn control_task(stack: Stack<'static>, flash: &'static SharedFlash) -> ! {
-    static RX_META: StaticCell<[PacketMetadata; 4]> = StaticCell::new();
-    static RX_BUF: StaticCell<[u8; 1024]> = StaticCell::new();
-    static TX_META: StaticCell<[PacketMetadata; 4]> = StaticCell::new();
-    static TX_BUF: StaticCell<[u8; 4096]> = StaticCell::new();
+    static RX_META: ConstStaticCell<[PacketMetadata; 4]> = ConstStaticCell::new([PacketMetadata::EMPTY; 4]);
+    static RX_BUF: ConstStaticCell<[u8; 1024]> = ConstStaticCell::new([0; 1024]);
+    static TX_META: ConstStaticCell<[PacketMetadata; 4]> = ConstStaticCell::new([PacketMetadata::EMPTY; 4]);
+    static TX_BUF: ConstStaticCell<[u8; 4096]> = ConstStaticCell::new([0; 4096]);
     let mut sock = UdpSocket::new(
         stack,
-        RX_META.init([PacketMetadata::EMPTY; 4]),
-        RX_BUF.init([0; 1024]),
-        TX_META.init([PacketMetadata::EMPTY; 4]),
-        TX_BUF.init([0; 4096]),
+        RX_META.take(),
+        RX_BUF.take(),
+        TX_META.take(),
+        TX_BUF.take(),
     );
     sock.bind(CONTROL_PORT).unwrap();
     let mut ctx = Ctx { stack: Some(stack), flash: Some(flash), full: true, link_test: false, tag: Some(update::tag(&TAG)) };
@@ -278,6 +278,9 @@ async fn main(spawner: Spawner) {
     spawner.spawn(control_task(stack, flash).unwrap());
     spawner.spawn(update::upload_task(stack, flash).unwrap());
     spawner.spawn(mdns::task(stack, CONTROL_PORT, tag).unwrap());
+    for _ in 0..api::CONNECTIONS {
+        spawner.spawn(api::task(stack, flash, tag).unwrap());
+    }
     net::wait_ip(stack).await;
     say!("UDP commands on port {}; type help here for the list", CONTROL_PORT);
     spawner.spawn(audio_rx_task(stack, prods).unwrap());

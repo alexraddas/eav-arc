@@ -14,7 +14,7 @@ use embassy_time::{with_timeout, Duration, Timer};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embedded_hal_async::spi::{ErrorKind, ErrorType, Operation, SpiBus, SpiDevice};
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::board::{self, Irqs};
 use crate::say;
@@ -31,8 +31,13 @@ pub struct NetSpi {
     cs: Output<'static>,
 }
 
-/// Far longer than the longest transfer (8 KB, 1.7 ms).
-const TRANSFER_LIMIT: Duration = Duration::from_millis(20);
+/// Longer than the longest transfer (8 KB, 1.7 ms), and well inside the 12 ms of audio in reserve.
+/// About two transfers a minute never end while the HTTP API is in use (2026-12-26, cause not
+/// known; giving the DMA priority on the bus did not help). At 20 ms each was a gap in the audio.
+const TRANSFER_LIMIT: Duration = Duration::from_millis(4);
+
+/// Transfers given up since the start.
+pub static STUCK: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
 
 impl ErrorType for NetSpi {
     type Error = ErrorKind;
@@ -64,6 +69,7 @@ impl SpiDevice for NetSpi {
         match r {
             Ok(r) => r,
             Err(_) => {
+                STUCK.fetch_add(1, portable_atomic::Ordering::Relaxed);
                 say!("network chip: a transfer got stuck and was given up");
                 Err(ErrorKind::Overrun)
             }
@@ -110,8 +116,8 @@ pub async fn start(spawner: &Spawner, p: NetPins, sockets_hint: &str, spi_hz: u3
     let rst = Output::new(p.rst, Level::High);
 
     let mac = board::mac_address();
-    static STATE: StaticCell<State<16, 4>> = StaticCell::new();
-    let state = STATE.init(State::new());
+    static STATE: ConstStaticCell<State<16, 4>> = ConstStaticCell::new(State::new());
+    let state = STATE.take();
     let (device, runner) = match embassy_net_wiznet::new(
         mac,
         state,
@@ -137,7 +143,7 @@ pub async fn start(spawner: &Spawner, p: NetPins, sockets_hint: &str, spi_hz: u3
     );
 
     let dhcp = embassy_net::DhcpConfig::default();
-    static RESOURCES: StaticCell<StackResources<12>> = StaticCell::new();
+    static RESOURCES: StaticCell<StackResources<16>> = StaticCell::new();
     let (stack, runner) = embassy_net::new(
         device,
         Config::dhcpv4(dhcp),

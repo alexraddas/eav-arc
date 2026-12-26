@@ -57,6 +57,43 @@ pub mod op {
     pub const ABORT: u8 = 0xFF;
 }
 
+/// Remote control key codes for [`op::USER_CONTROL_PRESSED`], by the names the API uses.
+pub const KEYS: [(&str, u8); 12] = [
+    ("volume_up", 0x41),
+    ("volume_down", 0x42),
+    ("mute_toggle", 0x43),
+    ("mute_on", 0x65),
+    ("mute_off", 0x66),
+    ("power_on", 0x6D),
+    ("power_off", 0x6C),
+    ("play", 0x44),
+    ("stop", 0x45),
+    ("pause", 0x46),
+    ("next", 0x4B),
+    ("previous", 0x4C),
+];
+
+pub fn key_code(name: &str) -> Option<u8> {
+    KEYS.iter().find(|k| k.0 == name).map(|k| k.1)
+}
+
+/// Messages that ask something of us, so they are never the answer to what we sent.
+pub fn is_question(o: u8) -> bool {
+    use op::*;
+    matches!(
+        o,
+        GIVE_OSD_NAME
+            | GIVE_AUDIO_STATUS
+            | GIVE_SYSTEM_AUDIO_MODE_STATUS
+            | GIVE_PHYSICAL_ADDRESS
+            | GIVE_DEVICE_VENDOR_ID
+            | GIVE_DEVICE_POWER_STATUS
+            | GET_MENU_LANGUAGE
+            | GET_CEC_VERSION
+            | REQUEST_ACTIVE_SOURCE
+    )
+}
+
 pub fn op_name(o: u8) -> &'static str {
     use op::*;
     match o {
@@ -209,6 +246,10 @@ pub struct Tv {
     pub amp_pa: Option<u16>,
     pub arc: ArcState,
     pub system_audio: bool,
+    /// The amp's last Report Audio Status: bit 7 mute, bits 0-6 volume.
+    pub audio_status: Option<u8>,
+    /// The amp refused Give Audio Status, so don't ask again.
+    no_audio_status: bool,
     /// Whether to keep asking for ARC. Turned off by a Terminate ARC request from the parent.
     pub want_arc: bool,
     started: bool,
@@ -219,6 +260,8 @@ pub struct Tv {
 /// Delay before the first request after hot plug, giving the amp time to read the EDID.
 pub const START_DELAY_MS: u64 = 1500;
 pub const RETRY_MS: u64 = 5000;
+/// Ask for the volume every this many retry times (30 s).
+const AUDIO_STATUS_TRIES: u32 = 6;
 
 impl Tv {
     pub const fn new(osd_name: &'static [u8]) -> Self {
@@ -227,6 +270,8 @@ impl Tv {
             amp_pa: None,
             arc: ArcState::Off,
             system_audio: false,
+            audio_status: None,
+            no_audio_status: false,
             want_arc: true,
             started: false,
             next_try_ms: 0,
@@ -246,6 +291,7 @@ impl Tv {
         self.started = false;
         self.arc = ArcState::Off;
         self.system_audio = false;
+        self.audio_status = None;
         self.amp_pa = None;
     }
 
@@ -284,6 +330,10 @@ impl Tv {
             }
             a.push(Msg::new(TV, AUDIO_SYSTEM, &[op::REQUEST_ARC_INITIATION]));
             self.arc = ArcState::Requested;
+        }
+        // The amp should report changes by itself; ask now and then in case it doesn't.
+        if self.arc == ArcState::On && !self.no_audio_status && (self.audio_status.is_none() || self.tries % AUDIO_STATUS_TRIES == 0) {
+            a.push(Msg::new(TV, AUDIO_SYSTEM, &[op::GIVE_AUDIO_STATUS]));
         }
         self.tries += 1;
         self.next_try_ms = now_ms + RETRY_MS;
@@ -351,6 +401,14 @@ impl Tv {
                 if m.args().first() == Some(&op::REQUEST_ARC_INITIATION) && self.arc == ArcState::Requested {
                     self.arc = ArcState::Off;
                 }
+                if m.args().first() == Some(&op::GIVE_AUDIO_STATUS) {
+                    self.no_audio_status = true;
+                }
+            }
+            op::REPORT_AUDIO_STATUS if from == AUDIO_SYSTEM => {
+                if let Some(&s) = m.args().first() {
+                    self.audio_status = Some(s);
+                }
             }
             // Things a TV hears and needs no answer for.
             op::REPORT_AUDIO_STATUS
@@ -417,6 +475,27 @@ mod tests {
         // No more requests once ARC is on.
         let a = sent(&tv.tick(10_000));
         assert!(!a.contains(&vec![0x05, 0xC3]));
+    }
+
+    #[test]
+    fn volume() {
+        let mut tv = Tv::new(b"X");
+        tv.start(0);
+        tv.tick(START_DELAY_MS);
+        tv.on_message(&Msg::from_bytes(&[0x50, 0xC0]), 2000);
+        assert_eq!(sent(&tv.tick(10_000)), vec![vec![0x05, 0x71]]);
+        tv.on_message(&Msg::from_bytes(&[0x50, 0x7A, 0x99]), 10_100);
+        assert_eq!(tv.audio_status, Some(0x99));
+        // Known now: asked again only now and then.
+        let asked = (1..=12).filter(|i| !sent(&tv.tick(10_000 + i * RETRY_MS)).is_empty()).count();
+        assert_eq!(asked, 2);
+        // An amp that refuses the question is left alone.
+        tv.on_message(&Msg::from_bytes(&[0x50, 0x00, 0x71, 0x00]), 0);
+        assert!((1..=12).all(|i| sent(&tv.tick(100_000 + i * RETRY_MS)).is_empty()));
+        tv.stop();
+        assert_eq!(tv.audio_status, None);
+        assert_eq!(key_code("volume_up"), Some(0x41));
+        assert_eq!(key_code("nonsense"), None);
     }
 
     #[test]

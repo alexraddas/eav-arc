@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod api;
 pub mod cec;
 pub mod ctl;
 pub mod eav;
@@ -17,4 +18,4 @@ pub mod spdif;
 pub mod tone;
 
 /// Firmware version, shared by every program so the port monitor can spot a mismatch.
-pub const FW_VERSION: (u8, u8) = (0, 2);
+pub const FW_VERSION: (u8, u8) = (0, 3);
