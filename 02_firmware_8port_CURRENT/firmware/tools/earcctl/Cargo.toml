@@ -1,0 +1,8 @@
+[package]
+name = "earcctl"
+version = "0.2.0"
+edition = "2021"
+description = "Finds the 8-port ARC boards on the network, sends commands and firmware updates"
+
+[dependencies]
+earc-common = { path = "../../common" }

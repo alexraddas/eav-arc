@@ -1,0 +1,93 @@
+# 8-port ARC board enclosure, flat top with two HDMI channels. Base + lid, screwed from below.
+# Coordinates: board lower-left corner = (0,0), top of the board = Z 0. The network jack is at the
+# front (Y=0). HDMI 1 and 5 are at the BACK, 4 and 8 at the front (as in board_top_FINAL.png).
+units("mm")
+
+# ---- measured on the real board, 2026-12-25 ----
+STACK = 38.0      # top of the PoE module above the top of the main board
+JACK_TOP = 27.0   # top of the network jack above the top of the main board
+
+# ---- sizes ----
+GAPX = 4.0        # board edge to side walls: the Zeros' USB sockets stick out 3.2 (measured)
+GAPY = 1.5        # board edge to front and back walls: the network jack sticks out a little
+W = 2.0
+FLOOR = 2.4
+STAND = 5.0
+PCB = 1.6
+TOP = STACK + 2.0 + W                # flat top
+BOT = -(PCB + STAND + FLOOR)
+SPLIT = 2.0
+OUTX = 100 + 2 * (GAPX + W)
+OUTY = 100 + 2 * (GAPY + W)
+PORT_Y = [84.0, 61.33, 38.67, 16.0]  # ports 1 to 4, and 5 to 8
+POSTS = [(2.0,2.7,0), (98.0,2.7,0), (2.0,97.3,0), (98.0,97.3,0)]
+HOLES = [(3.5,3.1,0), (96.5,3.1,0), (3.5,96.9,0), (96.5,96.9,0)]
+
+# ---- channel over ports 1-4, drawn as an X-Z outline (the other side is its mirror image) ----
+CI = 38.2         # inner wall face, 1 mm wall, 0.3 mm from the main module's edge (39.5)
+CO = 25.3         # outer wall face, low down between Zero and plug
+FL = 9.6          # channel floor: below the socket mouths (10.5)
+FB = 5.2          # underside of that floor
+KNEE = 19.5       # above the Zeros the outer wall leans out for fingers
+MX = 8.0          # channel edge at the top
+SL = (CO - MX) / (TOP - KNEE)
+TX = 2.0          # wall thickness of the sloped part, along X
+def slope(z) = CO - (z - KNEE) * SL
+_trough = extrude2d([(CO-1.2,FB), (CI+1.0,FB), (CI+1.0,TOP-0.5), (slope(TOP-0.5)-TX,TOP-0.5), (CO-1.2,KNEE-(TX-1.2)/SL)], -98.4, -1.6) | rot(90,0,0)
+_hollow = extrude2d([(CO,FL), (CI,FL), (CI,TOP+1), (slope(TOP+1),TOP+1), (CO,KNEE)], -97, -3) | rot(90,0,0)
+# round each socket: straight sides at the bottom, 45 degree lead up to the full channel width
+_wedge = extrude2d([(28.9,FB-1), (36.3,FB-1), (36.3,FB+0.8), (CI,FL+0.01), (CI,FL+1), (CO,FL+1), (CO,FL+0.01), (28.9,FB+0.8)], -8.4, 8.4) | rot(90,0,0)
+
+# mirror(x) keeps the original too, so each of these is the pair
+_trough2 = _trough | move(-50,0,0) | mirror(x) | move(50,0,0)
+_hollow2 = _hollow | move(-50,0,0) | mirror(x) | move(50,0,0)
+_wedge2 = _wedge | move(-50,0,0) | mirror(x) | move(50,0,0)
+
+_shell = box(OUTX, OUTY, TOP-SPLIT-0.2, z0=SPLIT+0.2, at=(50,50,0)) | bevel(vertical, 3, segs=6) | bevel(top_rim, 1.0)
+lid = _shell
+  | cut(box(100+2*GAPX, 100+2*GAPY, TOP-W-(SPLIT-1), z0=SPLIT-1, at=(50,50,0)))
+  | add(_trough2)
+  # corner posts for the inserts. Towards the Zero they stop at Y 6.7: its socket starts at 7.1, its board at 7.0
+  | add(box(11.4, 8.0, TOP-1, z0=0, at=POSTS))
+  | add(box(13.4, 9.7, TOP-1-4.6, z0=4.6, at=[(1.0,1.85,0), (99.0,1.85,0), (1.0,98.15,0), (99.0,98.15,0)]))
+  | cut(_hollow2)
+  | cut(_wedge2, at=[(0,y,0) for y in PORT_Y])
+  # lap over the base's lip
+  | cut(box(OUTX-1.9, OUTY-1.9, 10, z0=-5.7, at=(50,50,0)) | cut(box(11.4, 8.0, 12, z0=-7, at=POSTS)))
+  # Alex's M3 inserts, measured for the ECU dock: 5 across the knurl, 5 long; 4.5 hole, 5.5 deep. Then clearance,
+  # so that M3 screws from 12 to 20 long all fit.
+  | cut(cyl(2.25, 6.0, z0=-0.5, at=HOLES)) | cut(cyl(1.7, 16, z0=-0.5, at=HOLES))
+  # network jack: open at the bottom so the lid can drop over it, the base's tongue fills the rest
+  | cut(box(18, 8, JACK_TOP+2-(SPLIT-1), z0=SPLIT-1, at=(50,-3.6,0)))
+  # vents: over the PoE module, and beside each Zero
+  | cut(box(16, 2.4, 6, z0=TOP-4, at=[(50,y,0) for y in linspace(14,92,14)]))
+  | cut(box(6, 2.4, 11, z0=6, at=[(x,y+d,0) for x in (-5,105) for y in PORT_Y for d in (-6,-2,2,6)]))
+  | cut(text3d("1", size=6.5, depth=2) | move(1.2,PORT_Y[0],TOP-0.6))
+  | cut(text3d("2", size=6.5, depth=2) | move(1.2,PORT_Y[1],TOP-0.6))
+  | cut(text3d("3", size=6.5, depth=2) | move(1.2,PORT_Y[2],TOP-0.6))
+  | cut(text3d("4", size=6.5, depth=2) | move(1.2,PORT_Y[3],TOP-0.6))
+  | cut(text3d("5", size=6.5, depth=2) | move(98.8,PORT_Y[0],TOP-0.6))
+  | cut(text3d("6", size=6.5, depth=2) | move(98.8,PORT_Y[1],TOP-0.6))
+  | cut(text3d("7", size=6.5, depth=2) | move(98.8,PORT_Y[2],TOP-0.6))
+  | cut(text3d("8", size=6.5, depth=2) | move(98.8,PORT_Y[3],TOP-0.6))
+  | mat(color=(0.16,0.17,0.19), roughness=0.85)
+
+# Port numbers in black, filling the engraving: flush with the top
+labels = text3d("1", size=6.5, depth=0.6) | move(1.2,PORT_Y[0],TOP-0.6)
+  | add(text3d("2", size=6.5, depth=0.6) | move(1.2,PORT_Y[1],TOP-0.6))
+  | add(text3d("3", size=6.5, depth=0.6) | move(1.2,PORT_Y[2],TOP-0.6))
+  | add(text3d("4", size=6.5, depth=0.6) | move(1.2,PORT_Y[3],TOP-0.6))
+  | add(text3d("5", size=6.5, depth=0.6) | move(98.8,PORT_Y[0],TOP-0.6))
+  | add(text3d("6", size=6.5, depth=0.6) | move(98.8,PORT_Y[1],TOP-0.6))
+  | add(text3d("7", size=6.5, depth=0.6) | move(98.8,PORT_Y[2],TOP-0.6))
+  | add(text3d("8", size=6.5, depth=0.6) | move(98.8,PORT_Y[3],TOP-0.6))
+  | mat(color=(0.02,0.02,0.02), roughness=0.8)
+
+base = box(OUTX, OUTY, SPLIT-BOT, z0=BOT, at=(50,50,0)) | bevel(vertical, 3, segs=6) | bevel(bottom_rim, 0.6)
+  | add(box(100+2*GAPX+1.7, 100+2*GAPY+1.7, 4, z0=SPLIT-2, at=(50,50,0)))
+  | add(box(17.5, W, 10.5-SPLIT+1, z0=SPLIT-1, at=(50,-GAPY-W/2,0)))
+  | cut(box(100+2*GAPX, 100+2*GAPY, 30, z0=BOT+FLOOR, at=(50,50,0)))
+  | add(cyl(4, STAND+0.5, z0=BOT+FLOOR-0.5, at=HOLES)) | add(cyl(3, STAND+0.5, z0=BOT+FLOOR-0.5, at=(50,42,0)))
+  | cut(cyl(1.7, 20, z0=BOT-1, at=HOLES)) | cut(cyl(3.1, 4.2, z0=BOT-1, at=HOLES))
+  | cut(box(3, 60, 6, z0=BOT-1, at=[(x,50,0) for x in (12,20,28,36,64,72,80,88)]))
+  | mat(color=(0.3,0.32,0.35), roughness=0.85)

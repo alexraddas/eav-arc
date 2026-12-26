@@ -1,0 +1,30 @@
+[package]
+name = "earc-boot"
+version = "0.1.0"
+edition = "2021"
+description = "Bootloader for both boards: swaps in new firmware, and swaps it back if it fails its trial"
+
+[features]
+rp2040 = ["embassy-rp/rp2040", "embassy-rp/boot2-w25q080"]
+rp2350 = ["embassy-rp/rp235xa"]
+
+[dependencies]
+earc-common = { path = "../common" }
+embassy-rp = { version = "0.10.0", features = ["critical-section-impl", "time-driver"] }
+embassy-boot-rp = "0.10.0"
+embassy-embedded-hal = "0.6.0"
+embassy-sync = "0.8.0"
+embassy-time = "0.5.1"
+cortex-m = { version = "0.7.6", features = ["inline-asm"] }
+cortex-m-rt = "0.7.5"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = 2
+panic = "abort"
+
+# See vendor/embassy-rp/EAV_ARC_CHANGES.md
+[patch.crates-io]
+embassy-rp = { path = "../vendor/embassy-rp" }

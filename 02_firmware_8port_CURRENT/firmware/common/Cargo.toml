@@ -1,0 +1,9 @@
+[package]
+name = "earc-common"
+version = "0.1.0"
+edition = "2021"
+description = "Shared, hardware-free code for the 8-port network audio to ARC board"
+
+[dependencies]
+
+[dev-dependencies]

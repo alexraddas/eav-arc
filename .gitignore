@@ -1,0 +1,20 @@
+.DS_Store
+__pycache__/
+target/
+*.kicad_prl
+
+# Build products that belong to one computer (build.sh makes them)
+02_firmware_8port_CURRENT/firmware/out/earcctl
+02_firmware_8port_CURRENT/firmware/out/*.elf
+
+# Version 0.1, superseded (crashes on `save`)
+02_firmware_8port_CURRENT/README.md
+02_firmware_8port_CURRENT/earc_firmware_src.zip
+02_firmware_8port_CURRENT/uf2/
+
+# Private: notes about the home network, photos, screenshots, recordings
+00_START_HERE.md
+06_eav_tap_app_and_stream_research/*
+!06_eav_tap_app_and_stream_research/find_streams_*.py
+08_user_uploads/
+09_project_memory/

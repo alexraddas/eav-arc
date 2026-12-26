@@ -1,0 +1,7 @@
+[package]
+name = "uf2"
+version = "0.1.0"
+edition = "2021"
+description = "Turns a flash image (from llvm-objcopy -O binary) into a UF2 file for the Pico boot ROM"
+
+[dependencies]

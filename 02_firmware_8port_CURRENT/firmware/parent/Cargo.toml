@@ -1,0 +1,49 @@
+[package]
+name = "earc-parent"
+version = "0.1.0"
+edition = "2021"
+description = "Firmware for the RP2350-POE-ETH parent module"
+
+[features]
+rp2040 = []
+
+[dependencies]
+earc-common = { path = "../common" }
+# Do not add "executor-interrupt": on the RP2350 it makes core 0 answer its own request to pause
+# core 1, so every flash write hangs (embassy-rp 0.10.0, multicore.rs, SIO_IRQ_FIFO).
+embassy-rp = { version = "0.10.0", features = ["rp235xa", "time-driver", "critical-section-impl", "unstable-pac", "executor-thread", "binary-info"] }
+embassy-executor = "0.10.0"
+embassy-time = "0.5.1"
+embassy-sync = "0.8.0"
+embassy-futures = "0.1.2"
+embassy-boot = "0.7.0"
+embassy-embedded-hal = "0.6.0"
+embedded-io-async = "0.7"
+embassy-net = { version = "0.9.1", features = ["udp", "tcp", "dhcpv4", "medium-ethernet", "proto-ipv4", "multicast", "auto-icmp-echo-reply"] }
+embassy-net-wiznet = "0.3.0"
+embassy-usb = "0.5"
+smoltcp = { version = "0.13", default-features = false, features = ["iface-max-multicast-group-count-16"] }
+embedded-hal-async = "1.0"
+cortex-m = { version = "0.7.6", features = ["inline-asm"] }
+cortex-m-rt = "0.7.5"
+pio = "0.3"
+fixed = "1.28"
+heapless = "0.9"
+static_cell = "2.1"
+smart-leds = "0.4.0"
+portable-atomic = { version = "1.5", features = ["critical-section"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = 2
+panic = "abort"
+
+[profile.dev]
+opt-level = "s"
+
+# Changed copy, see vendor/embassy-net-wiznet/EAV_ARC_CHANGES.md
+[patch.crates-io]
+embassy-rp = { path = "../vendor/embassy-rp" }
+embassy-net-wiznet = { path = "../vendor/embassy-net-wiznet" }
