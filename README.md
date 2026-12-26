@@ -18,6 +18,16 @@ Working on the first board: a Sonos Amp on port 1 plays an EAV-Bridge stream, wi
 **Not tested yet:** eight different streams at once, amps on several ports at once, a long soak, and losing power
 during a firmware update.
 
+## Planned
+
+**AES67 input** (not started). Today the firmware only understands the EAV-Bridges' own audio format. The plan is to also
+play standard AES67 streams, for example from Dante devices with AES67 mode turned on. It should need new firmware only,
+no hardware changes.
+
+1. Play an AES67 stream from an address set by hand, following the sender's speed (no PTP).
+2. Find streams automatically (SAP/SDP).
+3. PTP, to lock outputs to the shared network clock. Full AES67 compliance needs this step.
+
 ## Before you build one
 
 - **There is no password.** Anyone on the same network can send the board commands or new firmware.
